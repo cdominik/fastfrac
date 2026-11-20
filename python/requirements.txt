@@ -1,0 +1,9 @@
+numpy
+scipy
+matplotlib
+PySide6-Essentials
+pyvista
+pyvistaqt
+# optional, for MP4 movies:
+imageio
+imageio-ffmpeg

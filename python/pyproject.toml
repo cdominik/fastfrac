@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fastfrac"
+version = "0.2.0"
+description = "Viewer, interface and measurements for the FastFrac aggregate builder"
+license = {text = "MIT"}
+authors = [{name = "Carsten Dominik"}]
+requires-python = ">=3.10"   # FastFrac itself needs 3.8; current NumPy needs 3.10 (tested: 3.12, 3.13)
+dependencies = ["numpy", "scipy", "matplotlib"]
+
+[project.optional-dependencies]
+# vtk listed explicitly: without VTK wheels for the running Python, pip then fails clearly instead
+# of falling back to an old pyvista without the vtk requirement
+viewer = ["PySide6-Essentials", "pyvista>=0.43", "pyvistaqt>=0.11", "vtk>=9.2"]
+movies = ["imageio", "imageio-ffmpeg"]
+export = ["h5py"]
+
+[project.scripts]
+fastfrac-measure = "fastfrac.measure:main"
+fastfrac-view = "fastfrac.gui:main"
+fastfrac-export = "fastfrac.export:main"
+
+[tool.setuptools]
+packages = ["fastfrac"]

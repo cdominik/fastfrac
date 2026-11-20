@@ -1,0 +1,22 @@
+# build products
+build/
+bin/
+*.o
+*.mod
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+# run directories and benchmark output
+fastfrac_run/
+fastfrac-runs/
+runs/
+bench.csv
+*.npy
+!tests/data/*.npy
+# editors / OS
+.DS_Store
+*~
+demo_runs/

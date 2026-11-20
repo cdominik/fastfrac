@@ -1,0 +1,16 @@
+# SHA-256 of pos.npy (written with --raw) for fixed runs; every platform must give the same bits.
+# The first five entries were generated on Linux/x86-64 and verified identical on macOS/arm64
+# (gfortran 14), Linux/arm64 and Linux/x86-64 (Debian gfortran 14.2). The later entries
+# (size-ratio schedule, polydisperse, JKR contacts) were generated on macOS/arm64 (gfortran).
+# tests/run_tests.py prepends --method=pc; a later --method in the options overrides it.
+# Format: options | sha256 | note
+--n=1024 --df=3.0 --seed=9 | 5ccd6d562cb7075f2e436f0ea012f5360d5480cf96eefeef4183c7b0484f8fce | default mode (exact candidate procedure)
+--n=20000 --df=3.0 --seed=5 | 283022931efa54d499afa2657f558d958b373b8dd4ec13040c5fe7fd3f62a67c | default mode (sampling)
+--n=100000 --df=1.8 --seed=3 | dc495561d1f31db898e877747466e068351fe514ae9d5e22f72085c674dc4fe1 | default mode (sampling)
+--method=cca --n=20000 --df=1.8 --seed=3 | 76a2221cc79bfb81e9f51a50d660ec6e95ab1f8c1d430917a8acd854a233ff28 | default mode (streams per merge and attempt, auto attempts)
+--method=cca --n=20000 --df=2.3 --seed=3 | 46dde4d20ced8740a71cd9c5f6b2c44b540e277ea287dc38189beb15c9124d72 | default mode (streams per merge and attempt, auto attempts)
+--method=cca --n=20000 --df=2.6 --seed=3 | d7c5a57215da4721ed04bb38a73414a80c5afde43767a818f70df53efb0123e9 | size-ratio schedule above D_f 2.3
+--method=cca --n=10000 --df=1.8 --sigma-g=2 --kf=1.0 --seed=3 | 268f4064042e18afae33fd06b7feeae12cec0ec9875ab377aff4b1fd3cb39ea5 | polydisperse cluster-cluster, sigma_g 2
+--n=5000 --df=2.0 --sigma-g=1.5 --kf=1.0 --seed=3 | 14f4b53fee8944ca0d04208565dfa0e8a85e9c9b67c6d314d46e21177446fb97 | polydisperse particle-cluster, sigma_g 1.5
+--method=cca --n=10000 --df=1.8 --jkr-d0=0.004 --seed=3 | b6548d21e61d91903282f33e1a3219096ff7355a8e1ce6359882177ae4398162 | JKR equilibrium contacts, cluster-cluster
+--n=5000 --df=2.4 --jkr-material=25:54:0.17:0.1 --seed=3 | eaec6828dfadf1775b1281f358a316505d26fd8c7c01a1ef93c5d3c2c8e9ce29 | JKR contacts from material data, particle-cluster
