@@ -9,11 +9,12 @@ overlaid curves, ensembles). Runs are directories written by bin/fastfrac.
 """
 import math
 import os
+import shutil
 import sys
 import time
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QLockFile, QObject, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QFont, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox,
@@ -156,6 +157,10 @@ class Collapsible(QWidget):
 
 
 # ====================================================================== state
+UNSAVED_MARK = ' · unsaved'
+UNSAVED_TIP = '\nNot saved: deleted when the viewer quits (Save run keeps it)'
+
+
 class RunEntry:
     """A run directory in this session, loaded lazily."""
 
@@ -164,6 +169,7 @@ class RunEntry:
         self._run = None
         self._hier = None
         self.results = None            # (S, T)
+        self.unsaved = False           # built into the session's scratch folder, not yet saved
 
     @property
     def run(self):
@@ -237,7 +243,8 @@ class MeasureWorker(QObject):
                         last[0] = pm
                         self.progress.emit(pm, pre + name)
                 S, T = M.measure(e.run, progress=prog, **self.params)
-                M.write_results(os.path.join(e.path, 'measure'), S, T)
+                if os.path.isdir(e.path):    # not an unsaved run deleted meanwhile (the viewer is quitting)
+                    M.write_results(os.path.join(e.path, 'measure'), S, T)
                 self.done.emit(e, (S, T))
             except Exception as ex:          # noqa: BLE001 - reported to the user
                 self.done.emit(e, ex)
@@ -1040,7 +1047,11 @@ class BuildPanel(QWidget):
         row = QHBoxLayout()
         self.go = QPushButton('Build'); self.go.setDefault(True)
         self.cancel = QPushButton('Cancel'); self.cancel.setEnabled(False)
-        row.addWidget(self.go); row.addWidget(self.cancel)
+        self.save = QPushButton('Save run'); self.save.setEnabled(False)
+        self.save.setToolTip('Builds are temporary: they are deleted when the viewer quits.\n'
+                             'Save run moves the run on display into the workspace folder.\n'
+                             'File > Keep every build saves all builds as they are made.')
+        row.addWidget(self.go); row.addWidget(self.cancel); row.addWidget(self.save)
         outer.addLayout(row)
         self.bar = QProgressBar(); self.bar.setRange(0, 100); self.bar.setValue(0)
         self.msg = QLabel(''); self.msg.setWordWrap(True)
@@ -1667,8 +1678,10 @@ class CompareTab(QWidget):
                 self.table.setItem(i, 0, QTableWidgetItem(os.path.basename(e.path) + ' (loading)'))
                 continue
             S = e.results[0] if e.results else {}
-            it = QTableWidgetItem(e.label); it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it = QTableWidgetItem(e.label + (UNSAVED_MARK if e.unsaved else ''))
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if getattr(e, 'compare', True) else Qt.Unchecked)
+            it.setToolTip(e.path + (UNSAVED_TIP if e.unsaved else ''))
             self.table.setItem(i, 0, it)
             vals = [f'{e.run.n:,}', fnum(e.run.df, '{:.3f}'),
                     f'{fnum(S.get("mr_slope"), "{:.3f}")} ± {fnum(S.get("mr_slope_err"), "{:.3f}")}' if S else '–',
@@ -1736,7 +1749,24 @@ class CompareTab(QWidget):
             a1.legend(fontsize=8)
         self.canvas.draw_idle()
 
+    def _ask_unsaved(self, n):
+        """The table names each run by its folder: ask what to do about runs that are not saved.
+        Returns 'save', 'export' or None (cancel)."""
+        box = QMessageBox(QMessageBox.Question, 'Export table',
+                          f'{n} run{"s are" if n > 1 else " is"} not saved: the folder named in the table '
+                          'is deleted when the viewer quits.', parent=self)
+        save = box.addButton(f'Save {"them" if n > 1 else "it"} first', QMessageBox.AcceptRole)
+        anyway = box.addButton('Export anyway', QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec()
+        return 'save' if box.clickedButton() is save else 'export' if box.clickedButton() is anyway else None
+
     def export(self):
+        unsaved = [e for e in self.main.entries if e.unsaved]
+        if unsaved:
+            r = self._ask_unsaved(len(unsaved))
+            if r is None or (r == 'save' and not all([self.main.save_entry(e) for e in unsaved])):
+                return
         p, _ = QFileDialog.getSaveFileName(self, 'Export table', 'runs.csv', 'CSV (*.csv)')
         if not p:
             return
@@ -1826,6 +1856,8 @@ class MainWindow(QMainWindow):
         self.settings = QSettings('FastFrac', 'viewer')
         self.workspace = self.settings.value('workspace', os.path.join(os.path.expanduser('~'), 'fastfrac-runs'))
         self.entries, self.current, self.job, self._threads = [], None, None, []
+        self._sessions = {}                       # this session's scratch folders: path -> QLockFile
+        self._clean_scratch()
         self._build_ui()
         scr = QApplication.primaryScreen().availableGeometry() if QApplication.primaryScreen() else None
         if scr is not None:
@@ -1883,6 +1915,7 @@ class MainWindow(QMainWindow):
         self.split = QSplitter(Qt.Horizontal)
         left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)
         self.build = BuildPanel(); ll.addWidget(self.build)
+        self.build.save.clicked.connect(self.save_current)
         rl = QHBoxLayout(); rl.addWidget(section_title('Runs')); rl.addStretch(1); ll.addLayout(rl)
         self.runs = QListWidget(); self.runs.currentRowChanged.connect(self._select_row)
         ll.addWidget(self.runs, 1)
@@ -1955,6 +1988,14 @@ class MainWindow(QMainWindow):
         a = QAction('Open folder of runs…', self); a.triggered.connect(self.open_folder); f.addAction(a)
         a = QAction('Open ensemble…', self); a.triggered.connect(lambda: self.open_ensemble()); f.addAction(a)
         f.addSeparator()
+        self.act_save = QAction('Save run to workspace', self); self.act_save.setShortcut(QKeySequence.Save)
+        self.act_save.triggered.connect(self.save_current); self.act_save.setEnabled(False); f.addAction(self.act_save)
+        self.act_keep = QAction('Keep every build', self, checkable=True,
+                                checked=self.settings.value('keep_builds', 'false') == 'true')
+        self.act_keep.setToolTip('Write every build into the workspace. Off: builds are temporary until saved.')
+        self.act_keep.toggled.connect(lambda on: self.settings.setValue('keep_builds', 'true' if on else 'false'))
+        f.addAction(self.act_keep); f.setToolTipsVisible(True)
+        f.addSeparator()
         a = QAction('Workspace for new runs…', self); a.triggered.connect(self.choose_workspace); f.addAction(a)
         f.addSeparator()
         a = QAction('Quit', self); a.setShortcut(QKeySequence.Quit); a.triggered.connect(self.close); f.addAction(a)
@@ -2001,11 +2042,12 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, 'Open run', f'Cannot read {path}:\n{ex}')
             return None
         e.measure_when_loaded = measure
+        e.unsaved = self._scratch_top(path) is not None
         self.entries.append(e)
         df = float(info.get('df', 'nan')); n = int(info.get('n', 0))
-        it = QListWidgetItem(f'{info.get("method", "?")} · Df {df:.2f} · seed {info.get("seed", "?")} · N {n:,}')
-        it.setToolTip(path)
-        self.runs.addItem(it)
+        e.list_text = f'{info.get("method", "?")} · Df {df:.2f} · seed {info.get("seed", "?")} · N {n:,}'
+        self.runs.addItem(QListWidgetItem())
+        self._mark(e)
         if select:
             self.runs.setCurrentRow(len(self.entries) - 1)
         else:
@@ -2062,11 +2104,13 @@ class MainWindow(QMainWindow):
         self.analysis.show_results(e)
         self.setWindowTitle(f'FastFrac – {e.label}')
         self.statusBar().clearMessage()
+        self._update_save()
 
     def _select_row(self, i):
         if 0 <= i < len(self.entries):
             self.current = self.entries[i]
             e = self.current
+            self._update_save()
             if e._run is not None and hasattr(e, 'gyr'):
                 self._show(e)
             else:
@@ -2139,6 +2183,122 @@ class MainWindow(QMainWindow):
             p = os.path.join(self.workspace, f'{name}_{k}'); k += 1
         return p
 
+    # ------------------------------------------------------------ unsaved builds
+    # A build goes to <workspace>/unsaved/session_<pid>/<name> unless File > Keep every build is
+    # on. Save run moves it into the workspace; what is left is deleted when the viewer quits. A
+    # session folder is locked while its viewer runs, so the folders of a crashed viewer (and
+    # only those) are removed at the next start.
+    SCRATCH = 'unsaved'
+
+    def _scratch_roots(self):
+        v = self.settings.value('scratch_roots', [])
+        return [v] if isinstance(v, str) else list(v or [])
+
+    def _session_dir(self):
+        """This session's scratch folder in the current workspace, created and locked on first use."""
+        root = os.path.join(os.path.abspath(self.workspace), self.SCRATCH)
+        d = os.path.join(root, f'session_{os.getpid()}')
+        if d not in self._sessions:
+            os.makedirs(d, exist_ok=True)
+            lock = QLockFile(os.path.join(d, 'lock')); lock.setStaleLockTime(0); lock.tryLock(0)
+            self._sessions[d] = lock
+            roots = self._scratch_roots()
+            if root not in roots:                # remembered: cleaned at the next start even if the workspace changes
+                self.settings.setValue('scratch_roots', roots + [root])
+        return d
+
+    def _clean_scratch(self):
+        """Remove the scratch folders of sessions that no longer run (a crash left them behind)."""
+        roots = self._scratch_roots()
+        here = os.path.join(os.path.abspath(self.workspace), self.SCRATCH)
+        keep = []
+        for root in dict.fromkeys(roots + [here]):
+            try:
+                subs = os.listdir(root)
+            except OSError:
+                continue
+            for sub in subs:
+                d = os.path.join(root, sub)
+                if not (sub.startswith('session_') and sub[8:].isdigit() and os.path.isdir(d)) or d in self._sessions:
+                    continue
+                lock = QLockFile(os.path.join(d, 'lock')); lock.setStaleLockTime(0)
+                if lock.tryLock(0):               # not held by a running viewer
+                    lock.unlock()
+                    shutil.rmtree(d, ignore_errors=True)
+            try:
+                os.rmdir(root)                    # only if empty
+            except OSError:
+                keep.append(root)
+        if keep != roots:
+            self.settings.setValue('scratch_roots', keep)
+
+    def _drop_scratch(self):
+        """Delete this session's scratch folders (on quit)."""
+        for d, lock in list(self._sessions.items()):
+            lock.unlock()
+            shutil.rmtree(d, ignore_errors=True)
+            try:
+                os.rmdir(os.path.dirname(d))
+            except OSError:
+                pass
+        self._sessions.clear()
+
+    def _scratch_top(self, path):
+        """The scratch run folder that holds path (itself, or the parent run of a cluster), or None."""
+        for d in self._sessions:
+            if path.startswith(d + os.sep):
+                return os.path.join(d, path[len(d) + 1:].split(os.sep)[0])
+        return None
+
+    def _mark(self, e):
+        """Text of a run in the Runs list: unsaved runs are marked."""
+        it = self.runs.item(self.entries.index(e))
+        it.setText(e.list_text + (UNSAVED_MARK if e.unsaved else ''))
+        it.setToolTip(e.path + (UNSAVED_TIP if e.unsaved else ''))
+        f = it.font(); f.setItalic(e.unsaved); it.setFont(f)
+
+    def _update_save(self):
+        on = bool(self.current and self.current.unsaved)
+        self.build.save.setEnabled(on); self.act_save.setEnabled(on)
+
+    def _measuring(self):
+        return [e for _, w in self._threads if isinstance(w, MeasureWorker) for e in w.entries]
+
+    def save_current(self):
+        if self.current:
+            self.save_entry(self.current)
+
+    def save_entry(self, e):
+        """Move an unsaved run into the workspace (a cluster: with the run it was cut from).
+        Returns True if the run is saved afterwards."""
+        if not e.unsaved:
+            return True
+        top = self._scratch_top(e.path)
+        inside = [x for x in self.entries if x.path == top or x.path.startswith(top + os.sep)]
+        busy = self._measuring()
+        if any(getattr(x, 'loading', False) or x in busy for x in inside):
+            self.statusBar().showMessage('Not saved yet: the run is still being loaded or measured. Save it again '
+                                         'when that has finished.', 8000)
+            return False
+        new = self._new_dir(os.path.basename(top))
+        try:
+            shutil.move(top, new)
+        except OSError as ex:
+            QMessageBox.warning(self, 'Save run', f'Cannot move the run to {new}:\n{ex}')
+            return False
+        for x in inside:
+            x.path = new + x.path[len(top):]
+            if x._run is not None:
+                x._run.path = x.path             # files read later (growth.npy) are found there
+            x.unsaved = False
+            self._mark(x)
+        if self.current in inside and self.current._run is not None:
+            self.analysis.show_results(self.current)
+        self._update_save()
+        self.compare.refresh()
+        self.statusBar().showMessage(f'Saved in {new}', 6000)
+        return True
+
     # ------------------------------------------------------------ building
     def start_build(self, args, name):
         if self.job:
@@ -2146,7 +2306,13 @@ class MainWindow(QMainWindow):
         nn = next((int(float(a.split('=', 1)[1])) for a in args if a.startswith('--n=')), 0)
         if nn and not self._memory_ok(nn, 'this aggregate'):
             return
-        out = self._new_dir(name)
+        if self.act_keep.isChecked():
+            out = self._new_dir(name)
+        else:
+            d = self._session_dir()
+            out = os.path.join(d, name); k = 2
+            while os.path.exists(out):
+                out = os.path.join(d, f'{name}_{k}'); k += 1
         self.job = BuildJob(args, out, self.thread_count(), self)
         b = self.build
         b.go.setEnabled(False); b.cancel.setEnabled(True); b.bar.setRange(0, 1000); b.bar.setValue(0)
@@ -2180,6 +2346,8 @@ class MainWindow(QMainWindow):
         if not ok:
             b.msg.setText(f'Failed: {msg}' if msg != 'cancelled' else 'Cancelled')
             b.bar.setValue(0)
+            if self._scratch_top(out):
+                shutil.rmtree(out, ignore_errors=True)
             return
         info = {}
         try:
@@ -2383,6 +2551,7 @@ class MainWindow(QMainWindow):
             self.job.cancel()
         for th, _ in list(self._threads):
             th.quit(); th.wait(2000)
+        self._drop_scratch()
         super().closeEvent(e)
 
 

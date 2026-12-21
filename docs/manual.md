@@ -418,10 +418,20 @@ fixed size ratios.
 - The **command line** of the next build is shown live, with a copy button: paste it into a shell
   or a script to reproduce the run outside the viewer.
 
-Build / Cancel, a progress bar with the builder's stage, elapsed time. Builds go into the
-workspace folder (default `~/fastfrac-runs`), and are measured afterwards (automatically up to
-2e6 monomers when "Measure after building" is on; larger runs with the Measure button). Below:
-the runs of the session.
+Build / Cancel / Save run, a progress bar with the builder's stage, elapsed time. Builds are
+measured afterwards (automatically up to 2e6 monomers when "Measure after building" is on; larger
+runs with the Measure button). Below: the runs of the session.
+
+A build is temporary, so that trying out parameters does not fill the disk: it is written to
+`unsaved/session_<pid>/` in the workspace folder (default `~/fastfrac-runs`; File > Workspace for
+new runs...), marked "unsaved" in the Runs list and the comparison table, and deleted when the
+viewer quits. Save run (also File > Save run to workspace, Ctrl+S) moves the run on display into
+the workspace, together with its measurements and any clusters measured from it; it waits while
+the run is being loaded or measured. File > Keep every build writes every build straight into the
+workspace instead. Ensembles are always written to the workspace. Exporting the comparison table
+asks first if it contains unsaved runs, since the table names each run by its folder. If the
+viewer crashes, its session folder stays behind and is removed the next time a viewer starts; the
+folders of viewers that are still running are left alone.
 
 **Centre: the 3-D view.** Drag to rotate, wheel to zoom (no limit), shift-drag to pan,
 double-click a monomer to make it the rotation and zoom centre. Colour: uniform, hierarchy level,

@@ -5,6 +5,7 @@ load runs, colour by level, select a cluster by clicking, build and measure a ru
 Analysis and Compare tabs, an ensemble, and measuring a selected cluster.
 Skipped if PySide6 / PyVista are not installed. Usage: python3 tests/test_gui.py"""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,7 @@ subprocess.run([BIN, '--n=4000', '--df=1.8', '--seed=4', f'--out={tmp}/r1', '--q
 subprocess.run([BIN, '--method=pc', '--n=3000', '--df=2.6', f'--out={tmp}/r2', '--quiet', '--text=no'], check=True)
 app = QApplication([])
 w = MainWindow([f'{tmp}/r1', f'{tmp}/r2']); w.workspace = os.path.join(tmp, 'ws'); w.show()
+w.act_keep.blockSignals(True); w.act_keep.setChecked(False)      # signals blocked: the user's setting stays as it is
 fails = 0
 
 
@@ -96,6 +98,50 @@ w.build.n.setValue(2000); w.build.seed.setValue(9); w.build.go.click()
 check('build from the GUI', wait(lambda: w.job is None and len(w.entries) == 3))
 check('build progress shows phase text and elapsed time', 'elapsed' in w.build.clock.text())
 check('measured after building', wait(lambda: w.entries[-1].results is not None))
+# unsaved builds: a build is temporary (session folder under workspace/unsaved) until Save run
+_e = w.entries[-1]; _ses = w._session_dir(); _old = _e.path
+check('build is unsaved: in the session folder, marked in the list, Save run enabled',
+      _e.unsaved and os.path.dirname(_old) == _ses and _ses.startswith(os.path.join(tmp, 'ws', 'unsaved'))
+      and w.runs.item(2).text().endswith('unsaved') and w.build.save.isEnabled()
+      and not [d for d in os.listdir(os.path.join(tmp, 'ws')) if d != 'unsaved'])
+wait(lambda: _e._run is not None and hasattr(_e, 'gyr') and w.view.scene.run is not None, 30)
+w.view.scene.selected = _e.hier.node_of(0, 1); w.measure_cluster()          # a cluster lives inside its run's folder
+_c = w.entries[-1]
+check('cluster of an unsaved run is unsaved too', _c is not _e and _c.unsaved and _c.path.startswith(_old + os.sep))
+wait(lambda: _c.results is not None and not w._measuring(), 60)
+from PySide6.QtWidgets import QFileDialog as _QFD
+_asked = []; _orig_fd = _QFD.getSaveFileName; _orig_ask = w.compare._ask_unsaved
+_QFD.getSaveFileName = lambda *a, **k: (_asked.append('file'), ('', ''))[1]
+w.compare._ask_unsaved = lambda n: (_asked.append(n), None)[1]
+w.compare.export()
+check('table export asks about unsaved runs; cancel exports nothing', _asked == [2])
+w.compare._ask_unsaved = lambda n: 'save'
+w.compare.export()
+_new = os.path.join(tmp, 'ws', os.path.basename(_old))
+check('Save (here from the export question) moves the run and its cluster into the workspace',
+      _asked == [2, 'file'] and not _e.unsaved and not _c.unsaved and _e.path == _new and _e.run.path == _new
+      and _c.path.startswith(_new + os.sep) and os.path.exists(os.path.join(_c.path, 'measure', 'summary.txt'))
+      and os.path.exists(os.path.join(_new, 'measure', 'summary.txt')) and not os.path.exists(_old)
+      and 'unsaved' not in w.runs.item(2).text() and not w.build.save.isEnabled()
+      and _new in w.analysis.head.text())
+_asked.clear(); w.compare._ask_unsaved = _orig_ask; w.compare.export()
+check('no question once everything is saved', _asked == ['file'])
+_QFD.getSaveFileName = _orig_fd
+# a crashed viewer's session folder is removed at the next start; a running viewer's is kept
+from PySide6.QtCore import QLockFile as _QLF
+_dead = os.path.join(tmp, 'ws', 'unsaved', 'session_999999'); _live = os.path.join(tmp, 'ws', 'unsaved', 'session_1')
+os.makedirs(os.path.join(_dead, 'x')); os.makedirs(os.path.join(_live, 'x'))
+_lk = _QLF(os.path.join(_live, 'lock')); _lk.setStaleLockTime(0); _lk.tryLock(0)
+w._clean_scratch()
+check('start-up cleanup: dead session removed, live sessions kept',
+      not os.path.exists(_dead) and os.path.exists(os.path.join(_live, 'x')) and os.path.isdir(_ses))
+_lk.unlock(); shutil.rmtree(_live)
+w.act_keep.setChecked(True); w.build.seed.setValue(10); w.build.go.click()
+check('Keep every build: straight into the workspace, not marked',
+      wait(lambda: w.job is None and len(w.entries) == 5) and not w.entries[-1].unsaved
+      and os.path.dirname(w.entries[-1].path) == os.path.join(tmp, 'ws'))
+w.act_keep.setChecked(False); wait(lambda: w.entries[-1].results is not None)
+w.entries.pop(); w.entries.pop(); w.runs.takeItem(4); w.runs.takeItem(3); w.runs.setCurrentRow(2)   # back to 3 runs
 w.build.df.setValue(2.6); w.build.force.setChecked(True); w.build.n.setValue(1500); w.build.go.click()
 check('forced cluster-cluster above Df 2.3', wait(lambda: w.job is None and len(w.entries) == 4)
       and w.entries[-1].run.method == 'cca' and 'N/(kf Rg^Df)' in w.build.msg.text())
@@ -116,7 +162,10 @@ w.tabs.setCurrentIndex(0); w.runs.setCurrentRow(0); wait(lambda: w.view.scene.ru
 w.view._click(x, y); wait(lambda: w.view.scene.selected is not None, 3); w.measure_cluster()
 check('selected cluster saved and measured as a run', wait(lambda: w.entries[-1].results is not None)
       and os.path.exists(os.path.join(w.entries[-1].path, 'tree.npy')))
+_dirs = list(w._sessions)
 w.close()
+check('quit deletes the unsaved builds and keeps the saved ones',
+      len(_dirs) >= 1 and not any(os.path.exists(d) for d in _dirs) and os.path.exists(_new))
 b = w.build
 b.df.setValue(2.3); b.sigma.setValue(2.0); b.kf.setValue(0); app.processEvents()
 blocked = not b.go.isEnabled() and not b.kf_use.isHidden()
@@ -299,6 +348,9 @@ _ice = dlg.d0
 check('JKR calculator: silicate 1.06e-3 at 0.1 um, ice 5.0x',
       abs(_sil - 1.06e-3) < 0.01e-3 and abs(_ice / _sil - 5.0) < 0.1)
 dlg.deleteLater()
+
+# let the load and measure threads of the last build finish before the interpreter exits
+wait(lambda: w.job is None and not w._threads, 120); w.close(); app.processEvents()
 
 print('all viewer checks passed' if fails == 0 else f'{fails} check(s) FAILED')
 sys.exit(1 if fails else 0)

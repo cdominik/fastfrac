@@ -395,9 +395,9 @@ contains
     end if
     call kv_add(kv, 'method_requested', trim(method_arg))
     call kv_add(kv, 'n', nact)
-    call kv_add(kv, 'seed', i8str(sd))
+    call kv_add(kv, 'seed', trim(i8str(sd)))
     ! the exact command that recreates this run (a batch member gets its own line)
-    call kv_add(kv, 'command', repro_command(sd, dir))
+    call kv_add(kv, 'command', trim(repro_command(sd, dir)))
     call kv_add(kv, 'jkr_d0', jkr_d0)
     if (jkr_d0 > 0.0_dp) &
       call kv_add(kv, 'jkr_d0_note', 'JKR equilibrium overlap of an equal unit-radius pair: every contact ' // &
@@ -548,7 +548,7 @@ contains
 
     if (verbose) then
       write(output_unit, '(a,a,a,i0,a,f6.3,a,f6.3,a,a)') 'DONE ', trim(method_used), ' N=', n, ' Df=', df, &
-           ' kf=', kf, ' seed=', i8str(sd)
+           ' kf=', kf, ' seed=', trim(i8str(sd))
     if (auto_pc) write(output_unit, '(a)') '  note: size ratio below 1e-4 or failing: particle-cluster used'
       write(output_unit, '(a,es12.5,a,f9.6,a,f8.5,a,f7.4)') '  Rg=', rg, '  N/(kf Rg^Df)=', &
            real(n, dp) / (kf * rg ** df), '  fitted Df=', dffit, '  exact=', exactfrac
@@ -577,12 +577,15 @@ contains
     write(line, '(i12,es16.7,es16.7,f10.5,f10.4,f10.3)') sd, rg, real(n, dp) / (kf * rg ** df), dffit, exactfrac, secs
   end subroutine run_one
 
+  ! The helpers below return fixed-length strings on purpose. For a call of a function
+  ! with a deferred-length result (character(len=:), allocatable), gfortran keeps the
+  ! returned length in a static variable of the caller: the threads of a --seeds batch
+  ! share it, and run.txt got another thread's length (truncated or NUL-padded values).
+  ! Left-justified decimal digits; callers trim.
   function i8str(v) result(s)
     integer(i8), intent(in) :: v
-    character(len=:), allocatable :: s
-    character(len=24) :: b
-    write(b, '(i0)') v
-    s = trim(b)
+    character(len=24) :: s
+    write(s, '(i0)') v
   end function i8str
 
   subroutine fail(msg)
@@ -644,15 +647,16 @@ contains
   ! The exact command that reproduces one run, for run.txt: the arguments as given,
   ! with the seed pinned to the one used and --out pinned to this run's directory,
   ! so a --seeds batch member's line recreates that member alone. (kv values hold
-  ! 512 characters; a command that long would be truncated.)
+  ! 512 characters; a command that long is truncated. Fixed-length result: see i8str.)
   function repro_command(sd, dir) result(cmd)
     integer(i8), intent(in) :: sd
     character(len=*), intent(in) :: dir
-    character(len=:), allocatable :: cmd
+    character(len=512) :: cmd
+    character(len=:), allocatable :: c
     character(len=1024) :: arg, key
     integer :: i, na, eq
     logical :: novalue
-    cmd = 'fastfrac'
+    c = 'fastfrac'
     na = command_argument_count()
     i = 1
     do while (i <= na)
@@ -673,28 +677,29 @@ contains
       case ('seed', 'seeds', 'out')           ! replaced by the pinned values below
         if (eq == 0) i = i + 1                ! their value may be the next argument
       case default
-        cmd = cmd // ' ' // shq(trim(arg))
+        call add_token(c, trim(arg))
         if (eq == 0 .and. .not. novalue .and. i < na) then
           call get_command_argument(i + 1, arg)
-          cmd = cmd // ' ' // shq(trim(arg))
+          call add_token(c, trim(arg))
           i = i + 1
         end if
       end select
       i = i + 1
     end do
-    cmd = cmd // ' ' // shq('--out=' // trim(dir)) // ' --seed=' // i8str(sd)
+    call add_token(c, '--out=' // trim(dir))
+    cmd = c // ' --seed=' // trim(i8str(sd))
   end function repro_command
 
-  ! single-quote a token for the shell when it contains a space
-  function shq(s) result(q)
+  ! append a token to a command line, single-quoted for the shell when it contains a space
+  subroutine add_token(c, s)
+    character(len=:), allocatable, intent(inout) :: c
     character(len=*), intent(in) :: s
-    character(len=:), allocatable :: q
     if (index(s, ' ') > 0) then
-      q = "'" // s // "'"
+      c = c // " '" // s // "'"
     else
-      q = s
+      c = c // ' ' // s
     end if
-  end function shq
+  end subroutine add_token
 
   subroutine parse_args()
     integer :: i, na, eq, ios, c

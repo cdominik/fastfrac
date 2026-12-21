@@ -84,24 +84,22 @@ $(BIN)/fastfrac-check: $(BUILD)/ff_kinds.o $(BUILD)/ff_rng.o $(BUILD)/ff_grid.o 
 $(BIN)/fdlibm_check: $(BUILD)/ff_kinds.o $(BUILD)/ff_fdlibm.o tests/fdlibm_check.f90 $(STAMP) | $(BIN)
 	$(FC) $(FFLAGS) -I$(BUILD) -o $@ $(BUILD)/ff_kinds.o $(BUILD)/ff_fdlibm.o tests/fdlibm_check.f90
 
+# The tests and the viewer prefer the project environment (.venv, see README
+# Installation); otherwise the system python3 must have the dependencies installed.
+PYTHON := $(if $(wildcard .venv/bin/python3),.venv/bin/python3,python3)
+
 test: all $(BIN)/fdlibm_check
-	python3 tests/run_tests.py
-	python3 tests/test_measure.py
-	python3 tests/test_gui.py
-	python3 tests/test_panel.py
-	python3 tests/test_export.py
-	python3 tests/test_check.py
+	$(PYTHON) tests/run_tests.py
+	$(PYTHON) tests/test_measure.py
+	$(PYTHON) tests/test_gui.py
+	$(PYTHON) tests/test_panel.py
+	$(PYTHON) tests/test_export.py
+	$(PYTHON) tests/test_check.py
 
 
-# Start the viewer. Prefers the project environment (.venv, see README Installation);
-# otherwise the system python3 must have the viewer dependencies installed.
-# PYTHONPATH=python also works without `pip install -e`.
+# Start the viewer. PYTHONPATH=python also works without `pip install -e`.
 run: all
-	@if [ -x .venv/bin/python3 ]; then \
-	  PYTHONPATH=python .venv/bin/python3 -m fastfrac; \
-	else \
-	  PYTHONPATH=python python3 -m fastfrac; \
-	fi
+	@PYTHONPATH=python $(PYTHON) -m fastfrac
 
 clean:
 	rm -rf $(BUILD) $(BIN)
